@@ -4,11 +4,14 @@ import json
 import locale
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
 import tkinter as tk
 from pathlib import Path
+
+from worktimer.tray import make_tray
 
 APP = "worktimer"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP / "config.json"
@@ -37,7 +40,7 @@ STRINGS = {
         "n_done_t": "Done", "n_done_b": "All rounds are complete.",
         "n_work_t": "Back to work", "n_work_b": "Work for {m} minutes",
         "n_break_t": "Break time", "n_break_b": "Break for {m} minutes",
-        "other": "EL",
+        "other": "EL", "show_hide": "Show / hide window", "quit": "Quit",
     },
     "el": {
         "ready": "ΕΤΟΙΜΟ", "done": "ΤΕΛΟΣ", "work": "ΕΡΓΑΣΙΑ", "break": "ΔΙΑΛΕΙΜΜΑ", "paused": "παύση",
@@ -49,7 +52,7 @@ STRINGS = {
         "n_done_t": "Τέλος", "n_done_b": "Ολοκληρώθηκαν όλοι οι γύροι.",
         "n_work_t": "Ώρα για δουλειά", "n_work_b": "Εργασία {m} λεπτά",
         "n_break_t": "Διάλειμμα", "n_break_b": "Διάλειμμα {m} λεπτά",
-        "other": "EN",
+        "other": "EN", "show_hide": "Εμφάνιση / απόκρυψη", "quit": "Έξοδος",
     },
 }
 
@@ -95,7 +98,7 @@ def fmt(seconds: float) -> str:
 
 
 class Worktimer:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, hidden: bool = False):
         self.root = root
         self.cfg = load_config()
 
@@ -109,6 +112,11 @@ class Worktimer:
 
         self._build_window()
         self._build_ui()
+        self.tray = make_tray(self, str(resource("icon.png")))
+        if self.tray:
+            self._pump()
+            if hidden:
+                self.root.withdraw()
         self._render()
 
     def t(self, key: str, **kw) -> str:
@@ -128,7 +136,7 @@ class Worktimer:
             r.iconphoto(True, self.icon)
         except tk.TclError:
             pass
-        r.protocol("WM_DELETE_WINDOW", self.quit)
+        r.protocol("WM_DELETE_WINDOW", self.close)
         r.bind("<space>", lambda e: self.toggle())
         r.bind("<Escape>", lambda e: self.reset())
 
@@ -362,20 +370,121 @@ class Worktimer:
         state = "disabled" if self.phase in ("work", "break") else "normal"
         for sp in self.spins:
             sp.config(state=state)
+        self._update_tray(label, secs)
         if self.phase in ("work", "break"):
             self.root.title(f"{fmt(secs)} {self.t(self.phase + '_name')} · Worktimer")
         else:
             self.root.title("Worktimer")
 
+    # ---------- window / panel ----------
+    def _pump(self):
+        self.tray.pump()
+        self.root.after(50, self._pump)
+
+    def close(self):
+        """Window X: hide to the panel when there is a panel icon, otherwise quit."""
+        if self.tray:
+            self._save()
+            self.root.withdraw()
+        else:
+            self.quit()
+
+    def show_window(self):
+        r = self.root
+        r.deiconify()
+        r.lift()
+        r.focus_force()
+
+    def toggle_window(self):
+        if self.root.state() in ("withdrawn", "iconic"):
+            self.show_window()
+        else:
+            self.root.withdraw()
+
+    def _update_tray(self, label, secs):
+        if not self.tray:
+            return
+        active = self.phase in ("work", "break")
+        text = fmt(secs) if active else ""
+        if active and not self.running:
+            text = "⏸ " + text
+        tip = "Worktimer"
+        if active or self.phase == "done":
+            tip += " · " + label
+            if self.round:
+                rounds = self.cfg["rounds"]
+                tip += " · " + self.t("round", n=self.round) + (f" / {rounds}" if rounds else "")
+        self.tray.update(text, tip,
+                         {"show_hide": self.t("show_hide"), "start": self.start_btn["text"],
+                          "next": self.t("next"), "reset": self.t("reset"), "quit": self.t("quit")},
+                         {"next": active, "reset": self.phase != "idle"})
+
     def quit(self):
         self._save()
+        if self.tray:
+            self.tray.destroy()
         self.root.destroy()
 
 
+SOCKET = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/{APP}-{os.getuid()}")) / f"{APP}.sock"
+
+
+def single_instance(hidden: bool):
+    """Return a listening socket for the first instance, or None after waking the running one."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.connect(str(SOCKET))
+            if not hidden:
+                c.sendall(b"show")
+            return None
+    except OSError:
+        pass
+    try:
+        SOCKET.unlink()
+    except OSError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        SOCKET.parent.mkdir(parents=True, exist_ok=True)
+        s.bind(str(SOCKET))
+        s.listen(2)
+        s.setblocking(False)
+    except OSError:
+        s.close()
+        return False          # cannot guard: run anyway
+    return s
+
+
 def main():
+    hidden = "--hidden" in sys.argv[1:]
+    server = single_instance(hidden)
+    if server is None:
+        return
     root = tk.Tk(className=APP)
-    Worktimer(root)
-    root.mainloop()
+    app = Worktimer(root, hidden=hidden)
+
+    if server:
+        def poll():
+            try:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(0.5)
+                    if conn.recv(16) == b"show":
+                        app.show_window()
+            except (BlockingIOError, OSError):
+                pass
+            root.after(300, poll)
+        poll()
+    try:
+        root.mainloop()
+    finally:
+        if server:
+            server.close()
+            try:
+                SOCKET.unlink()
+            except OSError:
+                pass
+
 
 
 if __name__ == "__main__":
