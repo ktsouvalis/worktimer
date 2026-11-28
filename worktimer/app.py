@@ -1,6 +1,7 @@
 """Worktimer: alternating work / break countdown in a small fixed-size window."""
 
 import json
+import locale
 import os
 import shutil
 import subprocess
@@ -11,7 +12,7 @@ from pathlib import Path
 
 APP = "worktimer"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP / "config.json"
-DEFAULTS = {"work": 50, "break": 10, "rounds": 0, "sound": True}
+DEFAULTS = {"work": 50, "break": 10, "rounds": 0, "sound": True, "lang": ""}
 SOUND = "/usr/share/sounds/freedesktop/stereo/complete.oga"
 
 BG = "#1e1e2e"
@@ -25,6 +26,42 @@ FONT = "DejaVu Sans"
 
 WIDTH, HEIGHT = 340, 400
 
+STRINGS = {
+    "en": {
+        "ready": "READY", "done": "DONE", "work": "WORK", "break": "BREAK", "paused": "paused",
+        "work_name": "Work", "break_name": "Break",
+        "work_min": "Work (minutes)", "break_min": "Break (minutes)",
+        "rounds": "Rounds (0 = forever)", "sound": "Sound and notification",
+        "start": "Start", "pause": "Pause", "resume": "Resume", "next": "Next", "reset": "Reset",
+        "round": "Round {n}", "hint": "Space: start / pause   ·   Esc: reset",
+        "n_done_t": "Done", "n_done_b": "All rounds are complete.",
+        "n_work_t": "Back to work", "n_work_b": "Work for {m} minutes",
+        "n_break_t": "Break time", "n_break_b": "Break for {m} minutes",
+        "other": "EL",
+    },
+    "el": {
+        "ready": "ΕΤΟΙΜΟ", "done": "ΤΕΛΟΣ", "work": "ΕΡΓΑΣΙΑ", "break": "ΔΙΑΛΕΙΜΜΑ", "paused": "παύση",
+        "work_name": "Εργασία", "break_name": "Διάλειμμα",
+        "work_min": "Εργασία (λεπτά)", "break_min": "Διάλειμμα (λεπτά)",
+        "rounds": "Γύροι (0 = συνεχώς)", "sound": "Ήχος και ειδοποίηση",
+        "start": "Έναρξη", "pause": "Παύση", "resume": "Συνέχεια", "next": "Επόμενο", "reset": "Επαναφορά",
+        "round": "Γύρος {n}", "hint": "Space: έναρξη / παύση   ·   Esc: επαναφορά",
+        "n_done_t": "Τέλος", "n_done_b": "Ολοκληρώθηκαν όλοι οι γύροι.",
+        "n_work_t": "Ώρα για δουλειά", "n_work_b": "Εργασία {m} λεπτά",
+        "n_break_t": "Διάλειμμα", "n_break_b": "Διάλειμμα {m} λεπτά",
+        "other": "EN",
+    },
+}
+
+
+def system_lang() -> str:
+    for var in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"):
+        val = os.environ.get(var, "")
+        if val:
+            return "el" if val.lower().startswith("el") else "en"
+    loc = (locale.getlocale()[0] or "").lower()
+    return "el" if loc.startswith("el") else "en"
+
 
 def resource(name: str) -> Path:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
@@ -34,9 +71,12 @@ def resource(name: str) -> Path:
 def load_config() -> dict:
     try:
         data = json.loads(CONFIG.read_text())
-        return {**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}}
+        cfg = {**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}}
     except (OSError, ValueError):
-        return dict(DEFAULTS)
+        cfg = dict(DEFAULTS)
+    if cfg["lang"] not in STRINGS:
+        cfg["lang"] = system_lang()
+    return cfg
 
 
 def save_config(cfg: dict) -> None:
@@ -71,6 +111,9 @@ class Worktimer:
         self._build_ui()
         self._render()
 
+    def t(self, key: str, **kw) -> str:
+        return STRINGS[self.cfg["lang"]][key].format(**kw)
+
     # ---------- window ----------
     def _build_window(self):
         r = self.root
@@ -93,6 +136,10 @@ class Worktimer:
     def _build_ui(self):
         r = self.root
 
+        self.lang_btn = tk.Label(r, font=(FONT, 9, "bold"), bg=BG, fg=MUTED, cursor="hand2")
+        self.lang_btn.place(x=WIDTH - 10, y=8, anchor="ne")
+        self.lang_btn.bind("<Button-1>", lambda e: self.switch_lang())
+
         self.phase_lbl = tk.Label(r, font=(FONT, 13, "bold"), bg=BG, fg=FG)
         self.phase_lbl.pack(pady=(16, 0))
 
@@ -111,12 +158,14 @@ class Worktimer:
         box.pack(padx=24, fill="x")
         self.vars = {}
         self.spins = []
-        rows = [("work", "Εργασία (λεπτά)", 1, 600),
-                ("break", "Διάλειμμα (λεπτά)", 1, 600),
-                ("rounds", "Γύροι (0 = συνεχώς)", 0, 99)]
-        for i, (key, text, lo, hi) in enumerate(rows):
-            tk.Label(box, text=text, font=(FONT, 10), bg=PANEL, fg=FG, anchor="w")\
-                .grid(row=i, column=0, sticky="w", pady=3)
+        self.labels = {}
+        rows = [("work", "work_min", 1, 600),
+                ("break", "break_min", 1, 600),
+                ("rounds", "rounds", 0, 99)]
+        for i, (key, text_key, lo, hi) in enumerate(rows):
+            lbl = tk.Label(box, font=(FONT, 10), bg=PANEL, fg=FG, anchor="w")
+            lbl.grid(row=i, column=0, sticky="w", pady=3)
+            self.labels[text_key] = lbl
             var = tk.StringVar(value=str(self.cfg[key]))
             sp = tk.Spinbox(box, from_=lo, to=hi, textvariable=var, width=5, justify="center",
                             font=(FONT, 10), bg=BG, fg=FG, insertbackground=FG,
@@ -131,24 +180,32 @@ class Worktimer:
         box.columnconfigure(0, weight=1)
 
         self.sound_var = tk.BooleanVar(value=self.cfg["sound"])
-        tk.Checkbutton(box, text="Ήχος και ειδοποίηση", variable=self.sound_var,
-                       font=(FONT, 10), bg=PANEL, fg=FG, selectcolor=BG,
-                       activebackground=PANEL, activeforeground=FG, highlightthickness=0,
-                       bd=0, command=self._save).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.labels["sound"] = tk.Checkbutton(
+            box, variable=self.sound_var, font=(FONT, 10), bg=PANEL, fg=FG, selectcolor=BG,
+            activebackground=PANEL, activeforeground=FG, highlightthickness=0, bd=0,
+            command=self._save)
+        self.labels["sound"].grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
         # buttons
         btns = tk.Frame(r, bg=BG)
         btns.pack(pady=16)
-        self.start_btn = self._button(btns, "Έναρξη", self.toggle, IDLE, width=9)
+        self.start_btn = self._button(btns, self.toggle, IDLE, width=9)
         self.start_btn.grid(row=0, column=0, padx=4)
-        self._button(btns, "Επόμενο", self.skip, PANEL, width=8).grid(row=0, column=1, padx=4)
-        self._button(btns, "Reset", self.reset, PANEL, width=6).grid(row=0, column=2, padx=4)
+        self.labels["next"] = self._button(btns, self.skip, PANEL, width=7)
+        self.labels["next"].grid(row=0, column=1, padx=4)
+        self.labels["reset"] = self._button(btns, self.reset, PANEL, width=9)
+        self.labels["reset"].grid(row=0, column=2, padx=4)
 
-    def _button(self, parent, text, cmd, color, width):
-        return tk.Button(parent, text=text, command=cmd, width=width, font=(FONT, 10, "bold"),
+    def _button(self, parent, cmd, color, width):
+        return tk.Button(parent, command=cmd, width=width, font=(FONT, 10, "bold"),
                          bg=color, fg=FG if color == PANEL else BG, activebackground=FG,
                          activeforeground=BG, relief="flat", bd=0, padx=6, pady=6,
                          highlightthickness=0, cursor="hand2")
+
+    def switch_lang(self):
+        self.cfg["lang"] = "en" if self.cfg["lang"] == "el" else "el"
+        self._save()
+        self._render()
 
     # ---------- settings ----------
     def _read(self, key) -> int:
@@ -162,8 +219,9 @@ class Worktimer:
         return v
 
     def _save(self):
-        for key in ("work", "break", "rounds"):
-            self.cfg[key] = self._read(key)
+        if self.phase in ("idle", "done"):
+            for key in ("work", "break", "rounds"):
+                self.cfg[key] = self._read(key)
         self.cfg["sound"] = self.sound_var.get()
         save_config(self.cfg)
 
@@ -239,11 +297,11 @@ class Worktimer:
     # ---------- output ----------
     def _alert(self):
         if self.phase == "done":
-            title, body = "Τέλος", "Ολοκληρώθηκαν όλοι οι γύροι."
+            title, body = self.t("n_done_t"), self.t("n_done_b")
         elif self.phase == "work":
-            title, body = "Ώρα για δουλειά", f"Εργασία {self.cfg['work']} λεπτά"
+            title, body = self.t("n_work_t"), self.t("n_work_b", m=self.cfg["work"])
         else:
-            title, body = "Διάλειμμα", f"Διάλειμμα {self.cfg['break']} λεπτά"
+            title, body = self.t("n_break_t"), self.t("n_break_b", m=self.cfg["break"])
         if self.sound_var.get():
             self._run("paplay", SOUND) or self.root.bell()
             self._run("notify-send", "-a", "Worktimer", "-i", str(resource("icon.png")), title, body)
@@ -264,20 +322,24 @@ class Worktimer:
             return False
 
     def _render(self):
+        for key, widget in self.labels.items():
+            widget.config(text=self.t(key))
+        self.lang_btn.config(text=self.t("other"))
+
         color = {"work": WORK, "break": BREAK}.get(self.phase, IDLE)
         if self.phase == "idle":
             try:
                 secs = max(1, int(float(self.vars["work"][0].get()))) * 60
             except ValueError:
                 secs = 0
-            label = "ΕΤΟΙΜΟ"
+            label = self.t("ready")
         elif self.phase == "done":
-            label, secs = "ΤΕΛΟΣ", 0
+            label, secs = self.t("done"), 0
         else:
-            label = "ΕΡΓΑΣΙΑ" if self.phase == "work" else "ΔΙΑΛΕΙΜΜΑ"
+            label = self.t(self.phase)
             secs = self.remaining
             if not self.running:
-                label += "  ·  παύση"
+                label += "  ·  " + self.t("paused")
         self.phase_lbl.config(text=label, fg=color)
         self.time_lbl.config(text=fmt(secs), fg=FG if self.phase in ("idle", "done") else color)
 
@@ -291,18 +353,17 @@ class Worktimer:
 
         rounds = self.cfg["rounds"]
         if self.round:
-            self.round_lbl.config(text=f"Γύρος {self.round}" + (f" / {rounds}" if rounds else ""))
+            self.round_lbl.config(text=self.t("round", n=self.round) + (f" / {rounds}" if rounds else ""))
         else:
-            self.round_lbl.config(text="Space: έναρξη / παύση   ·   Esc: reset")
+            self.round_lbl.config(text=self.t("hint"))
 
-        self.start_btn.config(text="Παύση" if self.running else
-                              ("Συνέχεια" if self.phase in ("work", "break") else "Έναρξη"))
+        self.start_btn.config(text=self.t("pause") if self.running else
+                              self.t("resume") if self.phase in ("work", "break") else self.t("start"))
         state = "disabled" if self.phase in ("work", "break") else "normal"
         for sp in self.spins:
             sp.config(state=state)
         if self.phase in ("work", "break"):
-            name = "Εργασία" if self.phase == "work" else "Διάλειμμα"
-            self.root.title(f"{fmt(secs)} {name} · Worktimer")
+            self.root.title(f"{fmt(secs)} {self.t(self.phase + '_name')} · Worktimer")
         else:
             self.root.title("Worktimer")
 
