@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Worktimer
+Comment=Work / break countdown timer
+Exec=worktimer
+Icon=worktimer
+Terminal=false
+Categories=Utility;
+StartupWMClass=Worktimer
