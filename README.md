@@ -17,7 +17,7 @@ Greek interface: see [README.el.md](README.el.md#στιγμιότυπα).
 
 - Custom work and break length (minutes) and number of rounds (`0` = run forever)
 - Start / pause, skip to the next phase, reset
-- Sound and desktop notification when a phase ends; the window comes to the front
+- Sound and desktop notification when a phase ends, each with its own checkbox; the window comes to the front
 - Panel icon with the time left (Cinnamon, MATE, Xfce with the XApp status applet): left click shows / hides the window, right click opens a menu (start / pause, next, reset, quit). Closing the window hides it to the panel
 - Optional start at login, hidden in the panel
 - One instance only: opening it again shows the running window

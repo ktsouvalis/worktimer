@@ -15,7 +15,7 @@ from worktimer.tray import make_tray
 
 APP = "worktimer"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / APP / "config.json"
-DEFAULTS = {"work": 50, "break": 10, "rounds": 0, "sound": True, "lang": ""}
+DEFAULTS = {"work": 50, "break": 10, "rounds": 0, "sound": True, "notify": True, "lang": ""}
 SOUND = "/usr/share/sounds/freedesktop/stereo/complete.oga"
 
 BG = "#1e1e2e"
@@ -34,7 +34,7 @@ STRINGS = {
         "ready": "READY", "done": "DONE", "work": "WORK", "break": "BREAK", "paused": "paused",
         "work_name": "Work", "break_name": "Break",
         "work_min": "Work (minutes)", "break_min": "Break (minutes)",
-        "rounds": "Rounds (0 = forever)", "sound": "Sound and notification",
+        "rounds": "Rounds (0 = forever)", "sound": "Sound", "notify": "Notification",
         "start": "Start", "pause": "Pause", "resume": "Resume", "next": "Next", "reset": "Reset",
         "round": "Round {n}", "hint": "Space: start / pause   ·   Esc: reset",
         "n_done_t": "Done", "n_done_b": "All rounds are complete.",
@@ -46,7 +46,7 @@ STRINGS = {
         "ready": "ΕΤΟΙΜΟ", "done": "ΤΕΛΟΣ", "work": "ΕΡΓΑΣΙΑ", "break": "ΔΙΑΛΕΙΜΜΑ", "paused": "παύση",
         "work_name": "Εργασία", "break_name": "Διάλειμμα",
         "work_min": "Εργασία (λεπτά)", "break_min": "Διάλειμμα (λεπτά)",
-        "rounds": "Γύροι (0 = συνεχώς)", "sound": "Ήχος και ειδοποίηση",
+        "rounds": "Γύροι (0 = συνεχώς)", "sound": "Ήχος", "notify": "Ειδοποίηση",
         "start": "Έναρξη", "pause": "Παύση", "resume": "Συνέχεια", "next": "Επόμενο", "reset": "Επαναφορά",
         "round": "Γύρος {n}", "hint": "Space: έναρξη / παύση   ·   Esc: επαναφορά",
         "n_done_t": "Τέλος", "n_done_b": "Ολοκληρώθηκαν όλοι οι γύροι.",
@@ -75,6 +75,8 @@ def load_config() -> dict:
     try:
         data = json.loads(CONFIG.read_text())
         cfg = {**DEFAULTS, **{k: data[k] for k in DEFAULTS if k in data}}
+        if "notify" not in data:  # older configs had one "sound" switch for both
+            cfg["notify"] = cfg["sound"]
     except (OSError, ValueError):
         cfg = dict(DEFAULTS)
     if cfg["lang"] not in STRINGS:
@@ -187,12 +189,16 @@ class Worktimer:
             self.spins.append(sp)
         box.columnconfigure(0, weight=1)
 
+        checks = tk.Frame(box, bg=PANEL)
+        checks.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.sound_var = tk.BooleanVar(value=self.cfg["sound"])
-        self.labels["sound"] = tk.Checkbutton(
-            box, variable=self.sound_var, font=(FONT, 10), bg=PANEL, fg=FG, selectcolor=BG,
-            activebackground=PANEL, activeforeground=FG, highlightthickness=0, bd=0,
-            command=self._save)
-        self.labels["sound"].grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.notify_var = tk.BooleanVar(value=self.cfg["notify"])
+        for key, var in (("sound", self.sound_var), ("notify", self.notify_var)):
+            self.labels[key] = tk.Checkbutton(
+                checks, variable=var, font=(FONT, 10), bg=PANEL, fg=FG, selectcolor=BG,
+                activebackground=PANEL, activeforeground=FG, highlightthickness=0, bd=0,
+                command=self._save)
+            self.labels[key].pack(side="left", padx=(0, 16))
 
         # buttons
         btns = tk.Frame(r, bg=BG)
@@ -231,6 +237,7 @@ class Worktimer:
             for key in ("work", "break", "rounds"):
                 self.cfg[key] = self._read(key)
         self.cfg["sound"] = self.sound_var.get()
+        self.cfg["notify"] = self.notify_var.get()
         save_config(self.cfg)
 
     # ---------- state machine ----------
@@ -312,6 +319,7 @@ class Worktimer:
             title, body = self.t("n_break_t"), self.t("n_break_b", m=self.cfg["break"])
         if self.sound_var.get():
             self._run("paplay", SOUND) or self.root.bell()
+        if self.notify_var.get():
             self._run("notify-send", "-a", "Worktimer", "-i", str(resource("icon.png")), title, body)
         # bring the window forward for a moment
         self.root.deiconify()
